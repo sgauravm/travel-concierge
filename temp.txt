@@ -1,0 +1,44 @@
+# Instructions: Build "The Personal Travel & Activity Concierge" (Phase 1)
+
+I want you to act as an expert ADK (Agent Development Kit) developer using the `agent-cli` skills. We are building **Phase 1** of this project. This phase focuses solely on agent logic, sub-agents, and mock tools to run locally in the Agent Playground / ADK Web. **Do not write deployment code, dockerfiles, or infrastructure yet.**
+
+## 🎯 Rubric & Quality Constraints
+You must write production-grade Python code that satisfies the following rubric criteria:
+1. **Explicit JSON Schemas:** Use strict Pydantic models for all tool inputs and outputs.
+2. **Comprehensive Docstrings:** Every tool function must have detailed `Args` and `Returns` descriptions in human-readable format.
+3. **Guided Error Handling:** Do not let tools crash. Return helpful instructions back to the LLM if inputs are invalid (e.g., bad airport codes).
+4. **Multi-Agent Patterns:** Implement this as a Multi-Agent system (Coordinator-Specialist pattern).
+5. **Robust System Instructions:** Define a clear "Agent Constitution" in the system prompts for persona, domain knowledge, and constraints.
+
+---
+
+## 🏗️ Architecture to Implement
+
+### 1. The Agents
+*   **Travel Concierge Agent (Coordinator):** The primary user-facing interface. It interviews the user about budget, dates, and destination. It delegates tasks to specialized sub-agents.
+*   **Destination Researcher Agent (Sub-Agent):** Specialized in finding activities and local tips using Gemini's **Built-in Google Search Tool**.
+*   **Booking & Budget Assistant (Sub-Agent):** Specialized in running custom mock tools to calculate costs and check simulated inventory.
+
+### 2. The Tools (Mocked in Python)
+Implement the following functions as ADK Function Tools with strict Pydantic schemas:
+
+*   `search_mock_flights(origin: str, destination: str, travel_date: str)`
+    *   *Description:* Returns a mocked list of flight options with prices.
+    *   *Error Handling:* If `origin` or `destination` are not valid 3-letter IATA codes, return a dict with status="error" and clear guidance for the LLM to ask the user to fix it.
+*   `search_mock_hotels(location: str, check_in: str, nights: int)`
+    *   *Description:* Returns mocked hotel options.
+*   `calculate_trip_total(flight_cost: float, hotel_rate: float, nights: int, daily_budget: float)`
+    *   *Description:* Simple math to give a structured breakdown of total costs.
+*   `generate_booking_draft(flight_id: str, hotel_id: str)`
+    *   *Human-in-the-Loop:* This tool must return a status stating: "Booking Draft Created. Requires user to type 'CONFIRM' to finalize." (Simulating a hook pause).
+
+
+---
+
+## 🛠️ Antigravity Execution Plan
+1.  **Generate an Implementation Plan artifact** detailing how you will structure this ADK code.
+2.  **Generate the Code** with extensive comments proving adherence to the rubric.
+3.  **Validate** that the code is ready to be loaded by the ADK Web interface (`adk web`).
+
+
+Do not do anything related to deployment or infra. 
