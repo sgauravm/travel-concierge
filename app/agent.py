@@ -152,7 +152,7 @@ booking_budget_assistant = Agent(
 root_agent = Agent(
     name="travel_concierge_coordinator",
     model=Gemini(
-        model="gemini-2.5-flash-lite",
+        model="gemini-flash-latest",
         retry_options=types.HttpRetryOptions(attempts=3),
     ),
     instruction=COORDINATOR_CONSTITUTION,
