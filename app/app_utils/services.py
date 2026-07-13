@@ -23,7 +23,9 @@ Integrates in-place PII Redaction for SQLite and in-memory persistence layers in
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import json
 import os
 from typing import Any
 
@@ -113,12 +115,130 @@ def _redact_val_pii(v: Any) -> Any:
         return v
 
 
+_last_consolidation_times: dict[str, float] = {}
+
+
+async def consolidate_memory_background(session_id: str, session_service: Any) -> None:
+    """Asynchronously extracts traveler preferences in the background to prevent UI blocking."""
+    try:
+        now = asyncio.get_running_loop().time()
+        last_time = _last_consolidation_times.get(session_id, 0.0)
+        if (
+            now - last_time < 5.0
+        ):  # Debounce events within 5 seconds to avoid duplicate LLM calls
+            return
+        _last_consolidation_times[session_id] = now
+
+        # Run Database loading in an executor thread to keep uvicorn event loop 100% free and unblocked
+        session = await asyncio.to_thread(session_service.get_session, session_id)
+        if not session:
+            return
+
+        events = getattr(session, "events", [])
+        if len(events) < 2:
+            return
+
+        history_text = ""
+        for ev in events:
+            author = "User" if getattr(ev, "author", None) == "user" else "Agent"
+            text_parts = []
+            if getattr(ev, "content", None):
+                content = ev.content
+                if hasattr(content, "parts") and content.parts:
+                    for part in content.parts:
+                        if getattr(part, "text", None):
+                            text_parts.append(part.text)
+            if text_parts:
+                history_text += f"{author}: {' '.join(text_parts)}\n"
+
+        if not history_text.strip():
+            return
+
+        from google.genai import Client
+
+        client = Client()
+
+        prompt = f"""
+        Analyze the following travel planning conversation history and consolidate the user's travel preferences.
+        Extract and summarize:
+        - Target Destination(s)
+        - Expected Budget/Frugality (e.g., Luxury vs Budget)
+        - Key Interests/Activities
+        - Travel Dates/Duration
+
+        Conversation History:
+        {history_text}
+
+        Provide a concise, 2-3 sentence consolidated traveler memory profile.
+        """
+
+        # Perform the expensive LLM call fully asynchronously
+        response = await client.models.generate_content_async(
+            model="gemini-2.5-flash-lite", contents=prompt
+        )
+
+        summary = response.text
+        if summary:
+            memories_file = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "session_memories.json"
+            )
+            memories = {}
+            if os.path.exists(memories_file):
+                try:
+                    with open(memories_file) as f:
+                        memories = json.load(f)
+                except Exception:
+                    pass
+
+            memories[session_id] = {
+                "consolidated_profile": summary,
+                "updated_at": str(asyncio.get_running_loop().time()),
+            }
+
+            with open(memories_file, "w") as f:
+                json.dump(memories, f, indent=2)
+
+            # Log success
+            import logging
+
+            logging.getLogger(__name__).info(
+                f"[MEMORY CONSOLIDATION] Successfully completed background consolidation for session {session_id} in parallel!"
+            )
+    except Exception as e:
+        import logging
+
+        logging.getLogger(__name__).error(
+            f"[MEMORY CONSOLIDATION ERROR] Error in async memory consolidation: {e}"
+        )
+
+
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
 class RedactingDatabaseSessionService(DatabaseSessionService):
     """Subclass of DatabaseSessionService that intercepts and redacts PII before committing."""
 
     def append_event(self, session: Any, event: Any) -> Any:
         redact_event_in_place(event)
-        return super().append_event(session, event)
+        result = super().append_event(session, event)
+
+        # Trigger unblocked background consolidation on any agent system turn
+        if getattr(event, "author", None) != "user":
+            session_id = getattr(session, "id", None) or getattr(
+                session, "session_id", None
+            )
+            if session_id:
+                try:
+                    loop = asyncio.get_running_loop()
+                    if loop.is_running():
+                        task = loop.create_task(
+                            consolidate_memory_background(session_id, self)
+                        )
+                        _background_tasks.add(task)
+                        task.add_done_callback(_background_tasks.discard)
+                except RuntimeError:
+                    pass
+        return result
 
 
 class RedactingInMemorySessionService(InMemorySessionService):
@@ -126,7 +246,25 @@ class RedactingInMemorySessionService(InMemorySessionService):
 
     def append_event(self, session: Any, event: Any) -> Any:
         redact_event_in_place(event)
-        return super().append_event(session, event)
+        result = super().append_event(session, event)
+
+        # Trigger unblocked background consolidation on any agent system turn
+        if getattr(event, "author", None) != "user":
+            session_id = getattr(session, "id", None) or getattr(
+                session, "session_id", None
+            )
+            if session_id:
+                try:
+                    loop = asyncio.get_running_loop()
+                    if loop.is_running():
+                        task = loop.create_task(
+                            consolidate_memory_background(session_id, self)
+                        )
+                        _background_tasks.add(task)
+                        task.add_done_callback(_background_tasks.discard)
+                except RuntimeError:
+                    pass
+        return result
 
 
 @functools.cache
