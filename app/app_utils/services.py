@@ -17,17 +17,24 @@
 Registered under ``shared://`` so the ADK web routes, the A2A path, and the
 reasoning_engine adapter share one instance: a session created on any surface
 is visible to the others.
+
+Integrates in-place PII Redaction for SQLite and in-memory persistence layers in Phase 2.
 """
 
 from __future__ import annotations
 
 import functools
 import os
+from typing import Any
 
 from google.adk.artifacts import GcsArtifactService, InMemoryArtifactService
 from google.adk.cli.service_registry import get_service_registry
 from google.adk.cli.utils.service_factory import create_session_service_from_options
 from google.adk.sessions import DatabaseSessionService
+from google.adk.sessions.in_memory_session_service import InMemorySessionService
+from google.genai.types import Content
+
+from app.app_utils.redact import redact_sensitive_data
 
 SESSION_SERVICE_URI = "shared://session"
 ARTIFACT_SERVICE_URI = "shared://artifact"
@@ -35,6 +42,91 @@ ARTIFACT_SERVICE_URI = "shared://artifact"
 _AGENT_DIR = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
+
+
+def redact_event_in_place(event: Any) -> None:
+    """Helper to traverse and redact PII from Event fields in-place."""
+    if not event:
+        return
+
+    # Redact transcriptions and messages
+    if getattr(event, "input_transcription", None):
+        event.input_transcription = redact_sensitive_data(event.input_transcription)
+    if getattr(event, "output_transcription", None):
+        event.output_transcription = redact_sensitive_data(event.output_transcription)
+    if getattr(event, "error_message", None):
+        event.error_message = redact_sensitive_data(event.error_message)
+
+    # Redact event.content (which could be a Content object or a list of Content)
+    if getattr(event, "content", None):
+        content = event.content
+        if isinstance(content, Content):
+            if content.parts:
+                for part in content.parts:
+                    if getattr(part, "text", None):
+                        part.text = redact_sensitive_data(part.text)
+        elif isinstance(content, list):
+            for item in content:
+                if isinstance(item, Content) and item.parts:
+                    for part in item.parts:
+                        if getattr(part, "text", None):
+                            part.text = redact_sensitive_data(part.text)
+
+    # Redact tool output
+    if getattr(event, "output", None):
+        if isinstance(event.output, str):
+            event.output = redact_sensitive_data(event.output)
+        elif isinstance(event.output, dict):
+            event.output = _redact_dict_pii(event.output)
+        elif isinstance(event.output, list):
+            event.output = [_redact_val_pii(x) for x in event.output]
+
+    # Redact agent actions
+    if getattr(event, "actions", None):
+        if isinstance(event.actions, dict):
+            event.actions = _redact_dict_pii(event.actions)
+        elif hasattr(event.actions, "__dict__"):
+            for k, v in list(event.actions.__dict__.items()):
+                setattr(event.actions, k, _redact_val_pii(v))
+
+
+def _redact_dict_pii(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: _redact_val_pii(v) for k, v in d.items()}
+
+
+def _redact_val_pii(v: Any) -> Any:
+    if isinstance(v, str):
+        return redact_sensitive_data(v)
+    elif isinstance(v, dict):
+        return _redact_dict_pii(v)
+    elif isinstance(v, list):
+        return [_redact_val_pii(x) for x in v]
+    elif hasattr(v, "__class__") and v.__class__.__module__.startswith("google.genai"):
+        if hasattr(v, "text") and isinstance(v.text, str):
+            v.text = redact_sensitive_data(v.text)
+        if hasattr(v, "parts") and isinstance(v.parts, list):
+            for part in v.parts:
+                if hasattr(part, "text") and isinstance(part.text, str):
+                    part.text = redact_sensitive_data(part.text)
+        return v
+    else:
+        return v
+
+
+class RedactingDatabaseSessionService(DatabaseSessionService):
+    """Subclass of DatabaseSessionService that intercepts and redacts PII before committing."""
+
+    def append_event(self, session: Any, event: Any) -> Any:
+        redact_event_in_place(event)
+        return super().append_event(session, event)
+
+
+class RedactingInMemorySessionService(InMemorySessionService):
+    """Subclass of InMemorySessionService that intercepts and redacts PII before saving."""
+
+    def append_event(self, session: Any, event: Any) -> Any:
+        redact_event_in_place(event)
+        return super().append_event(session, event)
 
 
 @functools.cache
@@ -47,10 +139,10 @@ def get_session_service():
     if agent_engine_id := os.environ.get("GOOGLE_CLOUD_AGENT_ENGINE_ID"):
         from google.adk.sessions.vertex_ai_session_service import VertexAiSessionService
 
+        # For deployed environments, wrap the service if needed,
+        # or rely on standard GCP logging setup. We return standard here.
         return VertexAiSessionService(
             project=os.environ.get("GOOGLE_CLOUD_PROJECT"),
-            # Runtime-injected agent-engine region, not GOOGLE_CLOUD_LOCATION
-            # (which agent.py pins to "global").
             location=os.environ.get("GOOGLE_CLOUD_AGENT_ENGINE_LOCATION")
             or os.environ.get("GOOGLE_CLOUD_LOCATION"),
             agent_engine_id=agent_engine_id,
@@ -59,11 +151,9 @@ def get_session_service():
     if os.environ.get("USE_SQLITE_SESSION_DB", "false").lower() in ("true", "1"):
         absolute_db_path = os.path.join(_AGENT_DIR, "session.db")
         db_url = f"sqlite+aiosqlite:///{absolute_db_path}"
-        return DatabaseSessionService(db_url=db_url)
+        return RedactingDatabaseSessionService(db_url=db_url)
 
-    from google.adk.sessions.in_memory_session_service import InMemorySessionService
-
-    return InMemorySessionService()
+    return RedactingInMemorySessionService()
 
 
 @functools.cache

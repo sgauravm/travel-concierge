@@ -17,6 +17,8 @@
 This module provides strict validation schemas and mocked tools for flights,
 hotels, budgeting, and booking drafts, with comprehensive docstrings and
 guided error handling to prevent agent failure.
+
+Includes Structured JSON Logging (Intent vs. Outcome) and PII Redaction for Phase 2.
 """
 
 import datetime
@@ -25,6 +27,12 @@ from typing import Any
 
 from google.adk.agents import Context as ToolContext
 from pydantic import BaseModel, Field, field_validator
+
+from app.app_utils.logging_utils import get_json_logger
+from app.app_utils.redact import redact_sensitive_data
+
+# Set up structured JSON logger
+logger = get_json_logger(__name__)
 
 # =====================================================================
 # 1. Flight Search Tool & Validation Schemas
@@ -110,13 +118,39 @@ def search_mock_flights(
         options matching FlightSearchResponse. On failure, includes an error
         message and guided instruction for the LLM to prompt the user.
     """
+    # Scrub basic PII from string inputs
+    origin = redact_sensitive_data(origin)
+    destination = redact_sensitive_data(destination)
+    travel_date = redact_sensitive_data(travel_date)
+
+    # 1. Intent Log (Structured JSON)
+    logger.info(
+        {
+            "event": "tool_execution_start",
+            "tool_name": "search_mock_flights",
+            "params": {
+                "origin": origin,
+                "destination": destination,
+                "travel_date": travel_date,
+            },
+        }
+    )
+
     try:
         # Validate inputs using Pydantic
         validated_input = FlightSearchSchema(
             origin=origin, destination=destination, travel_date=travel_date
         )
     except ValueError as e:
-        # Guided Error Handling back to the calling agent
+        # 2. Outcome Log (ValidationError Case)
+        logger.error(
+            {
+                "event": "tool_execution_error",
+                "tool_name": "search_mock_flights",
+                "error_type": "ValidationError",
+                "error": str(e),
+            }
+        )
         return {
             "status": "error",
             "error_type": "ValidationError",
@@ -160,6 +194,15 @@ def search_mock_flights(
         destination=validated_input.destination,
         travel_date=validated_input.travel_date,
         flights=mock_flights_data,
+    )
+
+    # 3. Outcome Log (Success Case)
+    logger.info(
+        {
+            "event": "tool_execution_success",
+            "tool_name": "search_mock_flights",
+            "result_count": len(mock_flights_data),
+        }
     )
 
     return validated_output.model_dump()
@@ -254,11 +297,37 @@ def search_mock_hotels(location: str, check_in: str, nights: int) -> dict[str, A
         A dictionary containing a status and a list of hotels on success, or
         guided error instructions on failure.
     """
+    # Scrub basic PII from string inputs
+    location = redact_sensitive_data(location)
+    check_in = redact_sensitive_data(check_in)
+
+    # 1. Intent Log (Structured JSON)
+    logger.info(
+        {
+            "event": "tool_execution_start",
+            "tool_name": "search_mock_hotels",
+            "params": {
+                "location": location,
+                "check_in": check_in,
+                "nights": nights,
+            },
+        }
+    )
+
     try:
         validated_input = HotelSearchSchema(
             location=location, check_in=check_in, nights=nights
         )
     except ValueError as e:
+        # 2. Outcome Log (ValidationError Case)
+        logger.error(
+            {
+                "event": "tool_execution_error",
+                "tool_name": "search_mock_hotels",
+                "error_type": "ValidationError",
+                "error": str(e),
+            }
+        )
         return {
             "status": "error",
             "error_type": "ValidationError",
@@ -302,6 +371,15 @@ def search_mock_hotels(location: str, check_in: str, nights: int) -> dict[str, A
         check_in=validated_input.check_in,
         nights=validated_input.nights,
         hotels=mock_hotels_data,
+    )
+
+    # 3. Outcome Log (Success Case)
+    logger.info(
+        {
+            "event": "tool_execution_success",
+            "tool_name": "search_mock_hotels",
+            "result_count": len(mock_hotels_data),
+        }
     )
 
     return validated_output.model_dump()
@@ -378,6 +456,20 @@ def calculate_trip_total(
         A dictionary containing the structured cost breakdown conforming to
         TripTotalResponse, or an error dictionary with status="error" on failure.
     """
+    # 1. Intent Log (Structured JSON)
+    logger.info(
+        {
+            "event": "tool_execution_start",
+            "tool_name": "calculate_trip_total",
+            "params": {
+                "flight_cost": flight_cost,
+                "hotel_rate": hotel_rate,
+                "nights": nights,
+                "daily_budget": daily_budget,
+            },
+        }
+    )
+
     try:
         validated_input = TripTotalSchema(
             flight_cost=flight_cost,
@@ -386,6 +478,15 @@ def calculate_trip_total(
             daily_budget=daily_budget,
         )
     except ValueError as e:
+        # 2. Outcome Log (ValidationError Case)
+        logger.error(
+            {
+                "event": "tool_execution_error",
+                "tool_name": "calculate_trip_total",
+                "error_type": "ValidationError",
+                "error": str(e),
+            }
+        )
         return {
             "status": "error",
             "error_type": "ValidationError",
@@ -409,6 +510,15 @@ def calculate_trip_total(
         daily_budget=validated_input.daily_budget,
         total_allowance_cost=total_allowance,
         grand_total=grand_total,
+    )
+
+    # 3. Outcome Log (Success Case)
+    logger.info(
+        {
+            "event": "tool_execution_success",
+            "tool_name": "calculate_trip_total",
+            "grand_total": grand_total,
+        }
     )
 
     return validated_output.model_dump()
@@ -472,9 +582,34 @@ def generate_booking_draft(
         A dictionary with status="pending" on the first run, status="confirmed" if approved,
         or status="rejected" if rejected, conforming to BookingDraftResponse.
     """
+    # Scrub basic PII from string inputs
+    flight_id = redact_sensitive_data(flight_id)
+    hotel_id = redact_sensitive_data(hotel_id)
+
+    # 1. Intent Log (Structured JSON)
+    logger.info(
+        {
+            "event": "tool_execution_start",
+            "tool_name": "generate_booking_draft",
+            "params": {
+                "flight_id": flight_id,
+                "hotel_id": hotel_id,
+            },
+        }
+    )
+
     try:
         validated_input = BookingDraftSchema(flight_id=flight_id, hotel_id=hotel_id)
     except ValueError as e:
+        # 2. Outcome Log (ValidationError Case)
+        logger.error(
+            {
+                "event": "tool_execution_error",
+                "tool_name": "generate_booking_draft",
+                "error_type": "ValidationError",
+                "error": str(e),
+            }
+        )
         return {
             "status": "error",
             "error_type": "ValidationError",
@@ -497,6 +632,15 @@ def generate_booking_draft(
             hotel_id=validated_input.hotel_id,
             message=f"Booking for Flight '{validated_input.flight_id}' and Hotel '{validated_input.hotel_id}' requires native user confirmation.",
         )
+
+        # 3. Outcome Log (Pending Case)
+        logger.info(
+            {
+                "event": "tool_execution_success",
+                "tool_name": "generate_booking_draft",
+                "status": "pending",
+            }
+        )
         return validated_output.model_dump()
 
     # SCENARIO 2: Resuming execution. Handle user's approval response - RESUME here.
@@ -514,5 +658,14 @@ def generate_booking_draft(
             hotel_id=validated_input.hotel_id,
             message=f"Booking for Flight '{validated_input.flight_id}' and Hotel '{validated_input.hotel_id}' was rejected by the user.",
         )
+
+    # 3. Outcome Log (Final Case)
+    logger.info(
+        {
+            "event": "tool_execution_success",
+            "tool_name": "generate_booking_draft",
+            "status": validated_output.status,
+        }
+    )
 
     return validated_output.model_dump()
