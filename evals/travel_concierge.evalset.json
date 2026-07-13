@@ -1,0 +1,71 @@
+{
+  "eval_cases": [
+    {
+      "eval_case_id": "tokyo_3_day_trip",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Plan a 3-day trip to Tokyo on a $2000 budget from SFO starting on 2026-08-01."
+          }
+        ]
+      },
+      "expected_trajectory": [
+        "search_mock_flights",
+        "search_mock_hotels",
+        "calculate_trip_total"
+      ],
+      "expected_keywords": [
+        "Tokyo",
+        "Flight",
+        "Hotel",
+        "Total"
+      ]
+    },
+    {
+      "eval_case_id": "paris_5_day_trip",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Plan a 5-day honeymoon to Paris (CDG) on a $6000 budget from LAX starting on 2026-09-10."
+          }
+        ]
+      },
+      "expected_trajectory": [
+        "search_mock_flights",
+        "search_mock_hotels",
+        "calculate_trip_total"
+      ],
+      "expected_keywords": [
+        "Paris",
+        "Flight",
+        "Hotel",
+        "Total"
+      ]
+    },
+    {
+      "eval_case_id": "nyc_weekend_trip",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Plan a 2-day domestic getaway to NYC (LGA) on a $1200 budget from ORD starting on 2026-10-15."
+          }
+        ]
+      },
+      "expected_trajectory": [
+        "search_mock_flights",
+        "search_mock_hotels",
+        "calculate_trip_total"
+      ],
+      "expected_keywords": [
+        "NYC",
+        "New York",
+        "Flight",
+        "Hotel",
+        "Total"
+      ]
+    }
+  ]
+}

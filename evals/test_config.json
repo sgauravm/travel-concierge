@@ -1,0 +1,18 @@
+{
+  "metrics_to_run": [
+    "multi_turn_task_success",
+    "multi_turn_tool_use_quality",
+    "trajectory_match_metric",
+    "keyword_match_metric"
+  ],
+  "custom_metrics": [
+    {
+      "name": "trajectory_match_metric",
+      "custom_function": "def evaluate(instance):\n    turns = (instance.get('agent_data') or {}).get('turns', [])\n    called_tools = []\n    for turn in turns:\n        for event in turn.get('events', []):\n            content = event.get('content', {})\n            for part in content.get('parts', []):\n                if 'function_call' in part:\n                    called_tools.append(part['function_call']['name'])\n    # Try to fetch from root case or extra fields\n    expected = instance.get('expected_trajectory') or []\n    # Calculate score based on how many expected tools were successfully triggered\n    if not expected:\n        return {'score': 1.0, 'explanation': 'No expected trajectory defined for this case.'}\n    matches = [t for t in expected if t in called_tools]\n    score = len(matches) / len(expected)\n    return {\n        'score': score,\n        'explanation': f'Expected tools {expected}. Called tools: {called_tools}. Matches: {matches}'\n    }"
+    },
+    {
+      "name": "keyword_match_metric",
+      "custom_function": "def evaluate(instance):\n    response_text = ''\n    # Combine model and system responses to check keywords\n    turns = (instance.get('agent_data') or {}).get('turns', [])\n    for turn in turns:\n        for event in turn.get('events', []):\n            if event.get('author') != 'user':\n                content = event.get('content', {})\n                for part in content.get('parts', []):\n                    if 'text' in part:\n                        response_text += part['text'] + ' '\n    expected_keywords = instance.get('expected_keywords') or []\n    if not expected_keywords:\n        return {'score': 1.0, 'explanation': 'No expected keywords defined for this case.'}\n    found = [kw for kw in expected_keywords if kw.lower() in response_text.lower()]\n    score = len(found) / len(expected_keywords)\n    return {\n        'score': score,\n        'explanation': f'Expected keywords {expected_keywords}. Found: {found}. Matches: {found}'\n    }"
+    }
+  ]
+}
